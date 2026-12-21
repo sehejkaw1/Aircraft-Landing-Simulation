@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Aircraft Landing Simulation</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #000;
+            font-family: monospace;
+        }
+        #canvas-container {
+            width: 100vw;
+            height: 100vh;
+        }
+        #hud {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: #00ff00;
+            font-size: 16px;
+            background: rgba(0, 0, 0, 0.6);
+            padding: 15px;
+            border-radius: 5px;
+            border: 1px solid #00ff00;
+            pointer-events: none;
+        }
+        #controls-info {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            color: #ffffff;
+            font-size: 14px;
+            background: rgba(0, 0, 0, 0.6);
+            padding: 10px;
+            border-radius: 5px;
+        }
+        #message {
+            position: absolute;
+            top: 40%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: #00ff00;
+            font-size: 48px;
+            font-weight: bold;
+            text-shadow: 2px 2px #000;
+            display: none;
+            text-align: center;
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+    <div id="canvas-container"></div>
+    
+    <div id="hud">
+        <div>AIRSPEED: <span id="hud-speed">0</span> knots</div>
+        <div>ALTITUDE: <span id="hud-alt">0</span> ft</div>
+        <div>VERT SPEED: <span id="hud-vs">0</span> fpm</div>
+        <div>THROTTLE: <span id="hud-throttle">0</span>%</div>
+    </div>
+
+    <div id="controls-info">
+        <strong>View:</strong> Fixed Side Profile<br>
+        <strong>Scenery:</strong> Parallax Motion Active<br>
+        <strong>Autopilot:</strong> Flare Cushion Engaged
+    </div>
+
+    <div id="message">TOUCHDOWN!</div>
+
+    <script>
+        // --- 1. SETUP ENGINE & SCENE ---
+        const container = document.getElementById('canvas-container');
+        const scene = new THREE.Scene();
+        
+        scene.background = new THREE.Color(0xa0b0ff); 
+        scene.fog = new THREE.FogExp2(scene.background, 0.0005);
+
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 50000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        container.appendChild(renderer.domElement);
+
+        // Lighting
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
+        scene.add(ambientLight);
+        const dirLight = new THREE.DirectionalLight(0xfffaed, 0.8);
+        dirLight.position.set(500, 1000, 500);
+        dirLight.castShadow = true;
+        scene.add(dirLight);
+
+        // --- 2. CREATE WORLD (RUNWAY & TERRAIN) ---
+        const groundGeo = new THREE.PlaneGeometry(50000, 50000);
+        const groundMat = new THREE.MeshLambertMaterial({ color: 0x2e5c2e });
+        const ground = new THREE.Mesh(groundGeo, groundMat);
+        ground.rotation.x = -Math.PI / 2;
+        ground.receiveShadow = true;
+        scene.add(ground);
+
+        // Runway spans from Z = 0 to Z = -3000
+        const runwayGeo = new THREE.PlaneGeometry(60, 3000);
+        const runwayMat = new THREE.MeshLambertMaterial({ color: 0x333333 });
+        const runway = new THREE.Mesh(runwayGeo, runwayMat);
+        runway.rotation.x = -Math.PI / 2;
+        runway.position.set(0, 0.1, -1500); 
+        runway.receiveShadow = true;
+        scene.add(runway);
+
+        for (let i = 0; i >= -3000; i -= 100) {
+            const lineGeo = new THREE.PlaneGeometry(2, 40);
+            const lineMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+            const line = new THREE.Mesh(lineGeo, lineMat);
+            line.rotation.x = -Math.PI / 2;
+            line.position.set(0, 0.2, i);
+            scene.add(line);
+        }
+
+        // --- BACKGROUND SCENERY OBJECTS ---
+        const buildingMat = new THREE.MeshStandardMaterial({ color: 0x778899 });
+        const leafMat = new THREE.MeshLambertMaterial({ color: 0x1e4620 });
+        const trunkMat = new THREE.MeshLambertMaterial({ color: 0x5c4033 });
+
+        for (let z = 2200; z >= -3000; z -= 120) {
+            if (Math.random() > 0.4) {
+                const h = 15 + Math.random() * 35;
+                const bGeo = new THREE.BoxGeometry(20, h, 20);
+                const bMesh = new THREE.Mesh(bGeo, buildingMat);
+                bMesh.position.set(-150, h / 2, z);
+                bMesh.castShadow = true;
+                scene.add(bMesh);
+            } else {
+                const treeGroup = new THREE.Group();
+                const trunkGeo = new THREE.CylinderGeometry(1.5, 2, 10, 5);
+                const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+                trunk.position.y = 5;
+                treeGroup.add(trunk);
+
+                const leavesGeo = new THREE.ConeGeometry(8, 18, 5);
+                const leaves = new THREE.Mesh(leavesGeo, leafMat);
+                leaves.position.y = 16;
+                treeGroup.add(leaves);
+
+                treeGroup.position.set(-100, 0, z);
+                scene.add(treeGroup);
+            }
+        }
+
+        // --- 3. CREATE AIRCRAFT MODEL ---
+        const aircraft = new THREE.Group();
+
+        const bodyGeo = new THREE.BoxGeometry(3, 3, 20);
+        const bodyMat = new THREE.MeshStandardMaterial({ color: 0xeeeeee });
+        const body = new THREE.Mesh(bodyGeo, bodyMat);
+        body.castShadow = true;
+        aircraft.add(body);
+
+        const wingGeo = new THREE.BoxGeometry(30, 0.5, 5);
+        const wingMat = new THREE.MeshStandardMaterial({ color: 0xcccccc });
+        const wing = new THREE.Mesh(wingGeo, wingMat);
+        wing.position.set(0, -0.5, -2);
+        wing.castShadow = true;
+        aircraft.add(wing);
+
+        const tailGeo = new THREE.BoxGeometry(0.5, 6, 4);
+        const tail = new THREE.Mesh(tailGeo, wingMat);
+        tail.position.set(0, 3, 8);
+        tail.castShadow = true;
+        aircraft.add(tail);
+
+        aircraft.position.set(0, 200, 2000); 
+        scene.add(aircraft);
+
+        // --- 4. FLIGHT DYNAMICS VARIABLES ---
+        let forwardSpeed = 70; 
+        let verticalSpeed = -4.5; 
+        let throttle = 50; 
+        let pitch = -0.04; 
+        let roll = 0; 
+        let isGrounded = false;
+
+        // --- 5. SIMULATION LOOP ---
+        const clock = new THREE.Clock();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const dt = clock.getDelta();
+
+            if (!isGrounded) {
+                const distanceToRunway = aircraft.position.z;
+
+                if (distanceToRunway > 0) {
+                    // Standard Descent Approach Profile
+                    const targetHeight = ((distanceToRunway / 2000) * 185) + 15;
+                    const heightError = targetHeight - aircraft.position.y;
+                    
+                    verticalSpeed = -6.2 + (heightError * 0.15);
+                    pitch = -0.025; 
+                    throttle = 53;
+
+                    const targetSpeed = (throttle / 100) * 100;
+                    forwardSpeed += (targetSpeed - forwardSpeed) * dt;
+                } else {
+                    // Runway Overflight & Flare Phase
+                    throttle = 5;
+                    forwardSpeed = Math.max(50, forwardSpeed - 15 * dt); 
+
+                    // FIX: If the aircraft gets close to the runway, force a micro-cushion 
+                    // to guarantee the touchdown vector is perfectly smooth regardless of engine tick frames.
+                    if (aircraft.position.y < 15) {
+                        pitch = 0.045;       // Slightly higher nose pitch up for visual flare
+                        verticalSpeed = -0.8; // Forces ultra-smooth descent (~157 FPM)
+                    } else {
+                        pitch = 0.035;
+                        verticalSpeed = -1.2;
+                    }
+                }
+
+                aircraft.rotation.z = roll;
+                aircraft.rotation.x = pitch;
+
+                aircraft.position.z -= forwardSpeed * dt;
+                aircraft.position.y += verticalSpeed * dt;
+
+                // Ground Contact Check
+                if (aircraft.position.y <= 1.5) { 
+                    aircraft.position.y = 1.5;
+                    pitch = 0;
+                    roll = 0;
+                    isGrounded = true;
+                    handleTouchdown(verticalSpeed); 
+                    verticalSpeed = 0;
+                }
+            } else {
+                // Ground rollout braking
+                throttle = 0;
+                forwardSpeed = Math.max(0, forwardSpeed - 15 * dt);
+                verticalSpeed = 0;
+                pitch = 0;
+                aircraft.rotation.x = 0;
+                aircraft.position.z -= forwardSpeed * dt;
+            }
+
+            // --- 6. LOCKED SIDE CAMERA TRACKING ---
+            const aircraftPos = aircraft.position.clone();
+            const sideOffset = new THREE.Vector3(120, 10, 0); 
+            sideOffset.applyQuaternion(aircraft.quaternion);
+            
+            camera.position.copy(aircraftPos).add(sideOffset);
+            camera.lookAt(aircraftPos);
+
+            // --- 7. HUD UPDATES ---
+            document.getElementById('hud-speed').innerText = Math.round(forwardSpeed * 1.94384); 
+            document.getElementById('hud-alt').innerText = Math.round(aircraft.position.y * 3.28084); 
+            document.getElementById('hud-vs').innerText = Math.round(verticalSpeed * 196.85); 
+            document.getElementById('hud-throttle').innerText = Math.round(throttle);
+
+            renderer.render(scene, camera);
+        }
+
+        function handleTouchdown(finalVerticalSpeed) {
+            const msgEl = document.getElementById('message');
+            const fpm = finalVerticalSpeed * 196.85;
+
+            if (fpm < -500) {
+                msgEl.innerText = "CRASH! HARD LANDING";
+                msgEl.style.color = "#ff0000";
+            } else if (fpm < -200) {
+                msgEl.innerText = "ROUGH TOUCHDOWN";
+                msgEl.style.color = "#ffaa00";
+            } else {
+                msgEl.innerText = "SMOOTH LANDING! PERFECT.";
+                msgEl.style.color = "#00ff00";
+            }
+            msgEl.style.display = "block";
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+        
+        animate();
+    </script>
+</body>
+</html>
